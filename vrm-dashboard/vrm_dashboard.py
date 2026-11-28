@@ -54,9 +54,14 @@ CERBO_PORTAL_ID = os.environ.get("CERBO_PORTAL_ID", "c0619abb114f")
 _live_cache: dict = {}
 _live_lock = threading.Lock()
 _live_connected = False
-_mqtt_client = None  # set once the bridge starts; used for shore-limit writes
+_mqtt_client = None  # set once the bridge starts; used for shore-limit and Orion writes
 
 SHORE_LIMIT_MAX_A = 50.0
+
+# Orion XS DC-DC charger. Venus OS lists it as com.victronenergy.alternator in
+# its charger modes and com.victronenergy.dcdc otherwise; /Mode is 1 = on, 4 = off.
+ORION_INSTANCE = os.environ.get("ORION_INSTANCE", "278").strip()
+ORION_MODE_ON, ORION_MODE_OFF = 1, 4
 
 
 def _mqtt_bridge_start():
@@ -242,6 +247,41 @@ def shore_limit_write(body: bytes):
     return 200, {"ok": True, "instance": inst, "limit": limit}
 
 
+def orion_state():
+    """(service, mode) for the Orion XS, from whichever service it reports under."""
+    with _live_lock:
+        for svc in ("alternator", "dcdc"):
+            mode = _live_cache.get(f"{svc}/{ORION_INSTANCE}/Mode")
+            if mode is not None:
+                return svc, mode
+    return None, None
+
+
+def orion_write(body: bytes):
+    """Switch the Orion XS on or off by publishing W/<portal>/<svc>/<inst>/Mode."""
+    try:
+        on = json.loads(body or b"{}").get("on")
+    except Exception:
+        on = None
+    if not isinstance(on, bool):
+        return 400, {"ok": False, "error": "need {\"on\": true|false}"}
+    svc, _ = orion_state()
+    if svc is None:
+        return 404, {"ok": False, "error": f"Orion {ORION_INSTANCE} is not reporting a mode"}
+    if not (_mqtt_client and _live_connected):
+        return 503, {"ok": False, "error": "tablet is not connected to the Cerbo"}
+    mode = ORION_MODE_ON if on else ORION_MODE_OFF
+    topic = f"W/{CERBO_PORTAL_ID}/{svc}/{ORION_INSTANCE}/Mode"
+    try:
+        info = _mqtt_client.publish(topic, json.dumps({"value": mode}), qos=0)
+        if getattr(info, "rc", 0) != 0:
+            return 503, {"ok": False, "error": f"MQTT publish failed (rc {info.rc})"}
+    except Exception as e:
+        return 503, {"ok": False, "error": f"MQTT publish failed: {e}"}
+    print(f"orion: {svc} {ORION_INSTANCE} mode -> {mode}", file=sys.stderr)
+    return 200, {"ok": True, "service": svc, "instance": int(ORION_INSTANCE), "mode": mode}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # log errors only; 2xx/3xx polling floods vrm.log
         if fmt.startswith('"%s" %s') and len(args) >= 2 and str(args[1])[:1] in "23":
@@ -405,13 +445,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path != "/api/shore-limit":
+        writers = {"/api/shore-limit": shore_limit_write, "/api/orion": orion_write}
+        if path not in writers:
             return self._send(404, b"not found", "text/plain")
         try:
             n = min(int(self.headers.get("Content-Length") or 0), 4096)
         except ValueError:
             n = 0
-        status, reply = shore_limit_write(self.rfile.read(n) if n else b"")
+        status, reply = writers[path](self.rfile.read(n) if n else b"")
         return self._send(status, json.dumps(reply).encode(), "application/json")
 
 
