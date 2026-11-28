@@ -211,6 +211,15 @@
   .sl-msg{font-size:10px;font-family:'DM Mono',monospace;text-align:center;margin-top:6px;min-height:12px;color:var(--text-dim);}
   .sl-msg.ok{color:var(--good);}
   .sl-msg.err{color:var(--danger);}
+  /* Orion XS on/off switch */
+  .or-sw{display:flex;align-items:center;gap:8px;padding:4px 10px 4px 4px;border-radius:14px;border:.5px solid var(--card-border);background:rgba(255,255,255,.04);color:var(--text-dim);font-size:11px;font-family:'DM Sans',sans-serif;font-weight:500;letter-spacing:.3px;cursor:pointer;-webkit-tap-highlight-color:transparent;}
+  .or-sw:disabled{opacity:.4;cursor:default;}
+  .or-knob{position:relative;width:34px;height:18px;border-radius:9px;background:rgba(255,255,255,.12);transition:background .2s;}
+  .or-knob::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#ccc;transition:left .2s;}
+  .or-sw.on{color:#7fd3ac;border-color:rgba(58,170,122,.5);}
+  .or-sw.on .or-knob{background:rgba(58,170,122,.55);}
+  .or-sw.on .or-knob::after{left:18px;background:#fff;}
+  .or-sw.arm{color:var(--brass);border-color:var(--brass);}
   .sl-ep{width:100%;box-sizing:border-box;font-size:11px;font-family:'DM Mono',monospace;padding:6px 8px;border-radius:8px;border:.5px solid var(--card-border);background:rgba(255,255,255,.04);color:var(--text);}
   .sk-steps{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;margin:8px 0 4px;}
   .sk-st{font-size:10px;text-align:center;padding:4px 0;border-radius:6px;background:rgba(255,255,255,.05);color:var(--text-dim);}
@@ -525,8 +534,12 @@
         <div class="vrm-card" style="padding:12px 16px;">
           <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;">
             <div class="vrm-card-label" style="margin:0;">Orion XS</div>
-            <div id="orion-state" style="font-size:10px;color:var(--text-dim);font-family:'DM Mono',monospace;">—</div>
+            <div style="display:flex;align-items:center;gap:10px;">
+              <div id="orion-state" style="font-size:10px;color:var(--text-dim);font-family:'DM Mono',monospace;">—</div>
+              <button class="or-sw" id="orion-sw" onclick="orionTap()" disabled><span class="or-knob"></span><span id="orion-sw-txt">No data</span></button>
+            </div>
           </div>
+          <div class="sl-msg" id="orion-msg" style="margin:-4px 0 6px;min-height:0;text-align:right;"></div>
           <div style="margin-bottom:8px;">
             <div style="display:flex;justify-content:space-between;font-size:10px;color:var(--text-dim);margin-bottom:3px;">
               <span style="letter-spacing:.5px;">OUT V</span>
@@ -2691,7 +2704,7 @@ const VEBUS_STATE_NAMES = {
   10:'Power Assist',11:'Power Supply',252:'Ext Control'
 };
 let _mqttConnected=false;
-let _mqttData={vebusStates:{},tempNames:{},tempValues:{},tempHumidity:{},orionV:undefined,orionI:undefined,orionState:undefined};
+let _mqttData={vebusStates:{},tempNames:{},tempValues:{},tempHumidity:{},orionV:undefined,orionI:undefined,orionState:undefined,orionMode:undefined};
 
 function mqttInit() {
   liveTick();
@@ -2803,8 +2816,10 @@ function mqttHandle(topic,value){
     else if(parts[2]==='Humidity')_mqttData.tempHumidity[ti]=Number(value).toFixed(0)+'%';
     mqttTempGauges(); return;
   }
-  if(parts[0]==='alternator'&&parseInt(parts[1])===278&&parts.length>=4){
+  // The Orion XS reports as alternator/278 in charger modes, dcdc/278 otherwise.
+  if((parts[0]==='alternator'||parts[0]==='dcdc')&&parseInt(parts[1])===278&&parts.length>=3){
     var ap=parts.slice(2).join('/');
+    if(ap==='Mode'){_mqttData.orionMode=Number(value);orionSwRender();return;}
     if(ap==='Dc/0/Voltage'){_mqttData.orionV=Number(value);mqttOrionBars();}
     else if(ap==='Dc/0/Current'){_mqttData.orionI=Number(value);mqttOrionBars();}
     else if(ap==='State'){_mqttData.orionState=Number(value);mqttOrionBars();}
@@ -3151,6 +3166,49 @@ function pwTab(t){
   if(document.getElementById('pw-mp')){pwTab(t);mpRender();slBuild();}
 })();
 var ORION_STATES={0:'Off',2:'Fault',3:'Bulk',4:'Absorption',5:'Float',6:'Storage',7:'Equalize',11:'Power Supply'};
+// On/off: /Mode 1 = on, 4 = off, written through the tablet server (POST /api/orion),
+// which publishes it on the Cerbo MQTT like the shore limit. Turning it off takes
+// a second tap within 4 s so a stray touch can't stop the charger.
+var OR_SW={busy:false,arm:0,armTimer:null,msg:'',cls:''};
+function orionOn(){var m=_mqttData.orionMode;return m===undefined?undefined:m!==4;}
+function orionSwRender(){
+  var b=document.getElementById('orion-sw'); if(!b) return;
+  var on=orionOn(), t=document.getElementById('orion-sw-txt');
+  b.classList.toggle('on',on===true);
+  b.classList.toggle('arm',!!OR_SW.arm);
+  b.disabled=OR_SW.busy||on===undefined;
+  t.textContent=on===undefined?'No data':OR_SW.busy?'Switching\u2026':OR_SW.arm?'Tap to turn off':on?'On':'Off';
+  var m=document.getElementById('orion-msg');
+  if(m){m.className='sl-msg'+(OR_SW.cls?' '+OR_SW.cls:'');m.textContent=OR_SW.msg;}
+}
+function orionTap(){
+  var on=orionOn(); if(on===undefined||OR_SW.busy) return;
+  if(on&&!OR_SW.arm){
+    OR_SW.arm=1; OR_SW.msg=''; OR_SW.cls='';
+    clearTimeout(OR_SW.armTimer);
+    OR_SW.armTimer=setTimeout(function(){OR_SW.arm=0;orionSwRender();},4000);
+    return orionSwRender();
+  }
+  clearTimeout(OR_SW.armTimer); OR_SW.arm=0;
+  orionSet(!on);
+}
+async function orionSet(want){
+  OR_SW.busy=true; OR_SW.msg=''; OR_SW.cls=''; orionSwRender();
+  try{
+    var res=await fetchT('/api/orion',8000,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:want})});
+    var j={}; try{j=await res.json();}catch(e){}
+    if(!res.ok||!j.ok) throw new Error(j.error||('HTTP '+res.status));
+    var t0=Date.now();                                   // wait for /api/live to show the new mode
+    while(orionOn()!==want&&Date.now()-t0<8000) await new Promise(function(r){setTimeout(r,500);});
+    if(orionOn()===want){OR_SW.msg='turned '+(want?'on':'off');OR_SW.cls='ok';}
+    else{OR_SW.msg='sent, but the Orion still reports '+(want?'off':'on');OR_SW.cls='err';}
+  }catch(e){
+    OR_SW.msg=(e&&e.name==='AbortError')||e instanceof TypeError?'no answer from the tablet server':String(e.message||e);
+    OR_SW.cls='err';
+  }
+  OR_SW.busy=false; orionSwRender();
+  setTimeout(function(){if(!OR_SW.busy){OR_SW.msg='';orionSwRender();}},6000);
+}
 function mqttOrionBars(){
   var vEl=document.getElementById('orion-v-val');
   var aEl=document.getElementById('orion-a-val');
