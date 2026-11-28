@@ -2225,9 +2225,11 @@ function vrmWeatherCard(label) {
 // ── VRM Gauges ────────────────────────────────────────────────────────────────
 
 const VRM_PANEL = '/assets/custom-gauge-panel.png';
+// 24 V LiFePO4 house bank (SOC gauge). From the maker's resting-voltage chart:
+// 25.6 V is about 4% SOC, 26.0 V about 15%, 26.3 V about 25–30%.
 const VRM_BATT_ZONES = [
-  { upTo: 23.6, color: '#e0556b', label: 'low'  },
-  { upTo: 24.6, color: '#f0a23a', label: 'warn' },
+  { upTo: 25.6, color: '#e0556b', label: 'low'  },
+  { upTo: 26.0, color: '#f0a23a', label: 'warn' },
   { upTo: Infinity, color: '#36c2a4', label: 'good' },
 ];
 const VRM_RANGES = {
