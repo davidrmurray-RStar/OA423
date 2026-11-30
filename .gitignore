@@ -13,3 +13,6 @@ vrm_token.txt
 
 # go2rtc binary (platform-specific, downloaded per-device, not source)
 /go2rtc
+
+# Off-shore draw history kept by the tablet server
+.draw_history.json
