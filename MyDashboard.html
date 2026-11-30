@@ -2255,6 +2255,26 @@ function vrmZoneStops(zones,min,max){
 // _vrmSocChart is a small shim so the existing setOption()/resize() call sites keep working.
 var _vrmSocChart=null,_vrmSocReady=false,_vrmSocVal=0,_vrmSocState='',_vrmSocState2='',_vrmSocTTG='',_vrmSocVolt=NaN;
 var SOC_BELL_WARN=25;
+// Hours-remaining overlay: the tablet server records battery draw from the moment shore power is
+// removed until it comes back (/api/live → draw) and estimates hours left at that average draw.
+var _socDraw=null;
+function socDrawFmtH(h){if(h<1)return Math.max(1,Math.round(h*60))+' min';if(h<48)return (h<10?h.toFixed(1):Math.round(h))+' h';
+  var d=Math.floor(h/24);return d+' d '+Math.round(h-d*24)+' h';}
+function socDrawClock(ms){var t=new Date(ms);return ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][t.getDay()]+' '+String(t.getHours()).padStart(2,'0')+':'+String(t.getMinutes()).padStart(2,'0');}
+// → {main, sub, dim} for the overlay, or null to hide it
+function socDrawText(){
+  var d=_socDraw;if(!d||d.shore===null||d.shore===undefined)return null;
+  var p=d.period;
+  if(d.shore){
+    if(!p||!p.ready)return {main:'On shore power',sub:'Estimate starts when shore power is unplugged',dim:true};
+    return {main:'On shore power',sub:'Last trip avg '+p.avg_a.toFixed(1)+' A'+(p.hours!=null?' \u2192 \u2248 '+socDrawFmtH(p.hours)+' at this SOC':''),dim:true};
+  }
+  if(!p)return null;
+  if(!p.ready)return {main:'Learning draw\u2026',sub:Math.floor(p.secs/60)+' of 10 min recorded off shore',dim:true};
+  if(p.avg_a==null||p.avg_a<=0.2)return {main:'Not draining',sub:'Avg '+(p.avg_a||0).toFixed(1)+' A off shore (solar or charging)',dim:false};
+  if(p.hours==null)return {main:'Avg draw '+p.avg_a.toFixed(1)+' A',sub:'Hours left once 3% SOC has been used',dim:true};
+  return {main:'\u2248 '+socDrawFmtH(p.hours)+' left',sub:'avg '+p.avg_a.toFixed(1)+' A off shore '+socDrawFmtH(p.secs/3600)+' \u00b7 empty ~'+socDrawClock(Date.now()+p.hours*3600e3),dim:false};
+}
 (function(){
   var el=document.getElementById('gc-soc');if(!el)return;
   var shown=0,anim=null;
@@ -2283,6 +2303,12 @@ var SOC_BELL_WARN=25;
     var x0=P[k][0],x1=P[k+1][0],hh=x1-x0,t=(s-x0)/hh,t2=t*t,t3=t2*t,M=specVolt.m;
     return (2*t3-3*t2+1)*P[k][1]+(t3-2*t2+t)*hh*M[k]+(-2*t3+3*t2)*P[k+1][1]+(t3-t2)*hh*M[k+1];
   }
+  function socDrawSvg(cx){  // hours-left overlay in the band above the curve
+    var o=socDrawText();if(!o)return '';
+    var col=o.dim?'var(--text-dim)':'var(--text)';
+    return '<text x="'+cx+'" y="24" text-anchor="middle" font-family="DM Sans,system-ui,sans-serif" font-weight="800" font-size="'+(o.dim?18:24)+'" fill="'+col+'" stroke="#0f1216" stroke-opacity=".35" stroke-width="3" paint-order="stroke">'+o.main+'</text>'+
+      '<text x="'+cx+'" y="42" text-anchor="middle" font-family="DM Mono,monospace" font-size="11" fill="var(--text-dim)">'+o.sub+'</text>';
+  }
   function svg(soc){
     var W=420,H=260,x0=46,x1=404,base=232,top=22,N=200,AX='#7a9bb0';
     function yV(v){return base-(base-top)*(v-SOC_SPEC_VMIN)/(SOC_SPEC_VMAX-SOC_SPEC_VMIN);}
@@ -2305,6 +2331,7 @@ var SOC_BELL_WARN=25;
      (soc>0?'<line x1="'+fx+'" x2="'+fx+'" y1="'+fy+'" y2="'+base+'" stroke="#fff" stroke-width="2.5" opacity=".85"/><circle cx="'+fx+'" cy="'+fy+'" r="6" fill="#fff"/>':'')+
      '<line x1="'+x0+'" x2="'+x0+'" y1="'+top+'" y2="'+base+'" stroke="'+AX+'" stroke-opacity=".5" stroke-width="1.5"/>'+
      '<line x1="'+x0+'" x2="'+x1+'" y1="'+base+'" y2="'+base+'" stroke="'+AX+'" stroke-opacity=".5" stroke-width="1.5"/>'+
+     socDrawSvg((x0+x1)/2)+
      '<text x="'+((x0+x1)/2)+'" y="'+(base-36)+'" text-anchor="middle" font-family="DM Sans,system-ui,sans-serif" font-weight="800" font-size="76" fill="var(--text)" stroke="#0f1216" stroke-opacity=".35" stroke-width="3" paint-order="stroke">'+Math.round(soc)+'%</text>'+
     '</svg>';
   }
@@ -2732,6 +2759,7 @@ function mqttInit() {
   liveTick();
   setInterval(liveTick, 1000);
 }
+var _socDrawJ = '';
 var _liveBusy = false, _liveLastOk = 0, _srvDownSince = 0;
 async function liveTick() {
   if (_liveBusy) return;
@@ -2752,6 +2780,7 @@ async function liveTick() {
       if(value!==null && value!==undefined) mqttHandle(base+path, value);
     });
     skCheckPresent(json.data);
+    if (json.draw) { var dj=JSON.stringify(json.draw); if (dj!==_socDrawJ) { _socDrawJ=dj; _socDraw=json.draw; if(_vrmSocReady)_vrmSocChart.setOption({}); } }
   } catch(e) {
     _mqttConnected = false;
     if (!_srvDownSince) _srvDownSince = Date.now();

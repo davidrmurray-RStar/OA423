@@ -130,6 +130,174 @@ def _mqtt_bridge_start():
 
     threading.Thread(target=run_loop, daemon=True).start()
 
+
+# ── Off-shore draw history (hours-remaining estimate on the SOC gauge) ──────
+# A period starts when shore power is removed and ends when it comes back.
+# While off shore, battery current (system/0/Dc/Battery/Current, negative =
+# discharging) is integrated every DRAW_SAMPLE_S seconds. Average net draw =
+# Ah used / hours elapsed; hours left = remaining Ah / average draw.
+# Remaining Ah comes from the shunt's capacity if the Cerbo publishes it,
+# else from BATT_CAPACITY_AH, else it is learned from Ah used vs SOC drop.
+# State is saved to DRAW_FILE so a server restart or tablet reboot does not
+# lose the period in progress.
+DRAW_FILE = HERE / ".draw_history.json"
+DRAW_SAMPLE_S = 10
+DRAW_SHORE_DEBOUNCE_S = 30   # shore must stay changed this long (transfer switch blips)
+DRAW_MIN_S = 10 * 60         # need 10 min of data before showing an estimate
+DRAW_MAX_GAP_S = 120         # longer gaps (server down) are not integrated
+DRAW_LEARN_SOC = 3.0         # learn capacity once SOC has dropped this many %
+BATT_CAPACITY_AH = float(os.environ.get("BATT_CAPACITY_AH", "560") or 0)  # 24 V 560 Ah LiFePO4 house bank
+
+_draw_lock = threading.Lock()
+_draw = {"shore": None, "pend": None, "pend_since": 0, "cur": None, "last": None}
+
+
+def _num(v):
+    try:
+        v = float(v)
+        return v if v == v else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _shore_now(cache):
+    """True/False when shore power state is known from any MultiPlus, else None."""
+    seen = None
+    for k, v in cache.items():
+        p = k.split("/")
+        if p[0] != "vebus" or len(p) < 4:
+            continue
+        rest = "/".join(p[2:])
+        if rest == "Ac/ActiveIn/Connected" and _num(v) is not None:
+            if _num(v) == 1:
+                return True
+            seen = False
+        elif rest == "Ac/ActiveIn/L1/V" and _num(v) is not None and seen is None:
+            if _num(v) > 90:
+                return True
+            seen = False
+    return seen
+
+
+def _capacity_ah(cache, soc):
+    """(remaining Ah, source) from the Cerbo, or (None, None)."""
+    for k, v in cache.items():
+        if k.startswith("battery/") and k.endswith("/Capacity") and _num(v):
+            return _num(v), "shunt"
+    for k, v in cache.items():
+        if k.startswith("battery/") and k.endswith("/InstalledCapacity") and _num(v) and soc is not None:
+            return _num(v) * soc / 100, "shunt"
+    return None, None
+
+
+def _draw_save():
+    try:
+        tmp = DRAW_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"cur": _draw["cur"], "last": _draw["last"]}))
+        tmp.replace(DRAW_FILE)
+    except OSError:
+        pass
+
+
+def _draw_load():
+    try:
+        d = json.loads(DRAW_FILE.read_text())
+        _draw["cur"], _draw["last"] = d.get("cur"), d.get("last")
+    except (OSError, ValueError):
+        pass
+
+
+def _draw_tick(now):
+    with _live_lock:
+        cache = dict(_live_cache)
+    shore = _shore_now(cache) if _live_connected else None
+    amps = _num(cache.get("system/0/Dc/Battery/Current"))
+    soc = _num(cache.get("system/0/Dc/Battery/Soc"))
+    with _draw_lock:
+        d = _draw
+        if shore is not None:
+            if d["shore"] is None:
+                d["shore"] = shore
+                if shore and d["cur"]:          # came back on shore while we were down
+                    d["last"], d["cur"] = d["cur"], None
+                elif not shore and not d["cur"]:  # already off shore at start-up
+                    d["cur"] = {"start": now, "t": now, "secs": 0.0, "ah": 0.0,
+                                "soc0": soc, "soc": soc, "partial": True}
+            elif shore != d["shore"]:
+                if d["pend"] != shore:
+                    d["pend"], d["pend_since"] = shore, now
+                elif now - d["pend_since"] >= DRAW_SHORE_DEBOUNCE_S:
+                    d["shore"], d["pend"] = shore, None
+                    if shore:                    # shore reapplied: close the period
+                        if d["cur"]:
+                            d["cur"]["end"] = now
+                            d["last"], d["cur"] = d["cur"], None
+                    else:                        # shore removed: start a new period
+                        d["cur"] = {"start": d["pend_since"], "t": now, "secs": 0.0, "ah": 0.0,
+                                    "soc0": soc, "soc": soc}
+                    _draw_save()
+            else:
+                d["pend"] = None
+        c = d["cur"]
+        if c and d["shore"] is False:
+            dt = now - c["t"]
+            if amps is not None and 0 < dt <= DRAW_MAX_GAP_S:
+                c["secs"] += dt
+                c["ah"] += -amps * dt / 3600     # Ah taken out (net of solar/alternator)
+            c["t"] = now
+            if soc is not None:
+                if c.get("soc0") is None:
+                    c["soc0"] = soc
+                c["soc"] = soc
+            if int(now) % 60 < DRAW_SAMPLE_S:
+                _draw_save()
+
+
+def draw_status():
+    """Summary for the SOC gauge overlay, sent with /api/live."""
+    with _live_lock:
+        cache = dict(_live_cache)
+    soc = _num(cache.get("system/0/Dc/Battery/Soc"))
+    with _draw_lock:
+        d = _draw
+        on_shore = d["shore"]
+        per = d["cur"] if on_shore is False else d["last"]
+        per = dict(per) if per else None
+    out = {"shore": on_shore, "period": None}
+    if not per:
+        return out
+    secs = per.get("secs") or 0
+    avg = per["ah"] / (secs / 3600) if secs > 0 else None
+    rem, src = _capacity_ah(cache, soc)
+    if rem is None and soc is not None and BATT_CAPACITY_AH > 0:
+        rem, src = BATT_CAPACITY_AH * soc / 100, "setting"
+    drop = (per.get("soc0") or 0) - (per.get("soc") or 0)
+    if rem is None and soc is not None and drop >= DRAW_LEARN_SOC and per["ah"] > 0:
+        rem, src = per["ah"] / drop * soc, "learned"
+    hours = rem / avg if (rem is not None and avg and avg > 0.2) else None
+    out["period"] = {
+        "active": on_shore is False, "start": per.get("start"), "end": per.get("end"),
+        "secs": round(secs), "ah": round(per["ah"], 2),
+        "avg_a": round(avg, 2) if avg is not None else None,
+        "ready": secs >= DRAW_MIN_S, "partial": bool(per.get("partial")),
+        "hours": round(hours, 1) if hours is not None else None, "cap_src": src,
+    }
+    return out
+
+
+def _draw_start():
+    _draw_load()
+
+    def loop():
+        while True:
+            try:
+                _draw_tick(time.time())
+            except Exception as e:
+                print(f"draw tracker: {e}", file=sys.stderr)
+            time.sleep(DRAW_SAMPLE_S)
+
+    threading.Thread(target=loop, daemon=True).start()
+
 # Auto-stop: when enabled, the page sends heartbeats and the server shuts itself
 # down a few seconds after they stop (i.e. the browser tab was closed). It still
 # survives a page refresh, since that gap is shorter than IDLE_TIMEOUT.
@@ -379,7 +547,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/live":
             with _live_lock:
                 data = dict(_live_cache)
-            body = json.dumps({"ok": True, "connected": _live_connected, "data": data}).encode()
+            body = json.dumps({"ok": True, "connected": _live_connected, "data": data,
+                               "draw": draw_status()}).encode()
             return self._send(200, body, "application/json")
 
         if path == "/api/shore-limit":
@@ -478,6 +647,7 @@ def main():
               '  then:  export VRM_TOKEN="your-token"  and re-run.', file=sys.stderr)
         sys.exit(1)
     _mqtt_bridge_start()
+    _draw_start()
     server = QuietServer(("0.0.0.0", PORT), Handler)
     url = f"http://localhost:{server.server_address[1]}/"
     try:
