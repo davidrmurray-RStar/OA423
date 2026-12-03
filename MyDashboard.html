@@ -263,6 +263,29 @@
   .action-Inspected{background:rgba(127,119,221,.15);color:#a09be8;}
   .icon-btn{background:none;border:none;cursor:pointer;padding:3px 6px;border-radius:6px;font-size:13px;transition:background .15s;}
   .icon-btn:hover{background:rgba(255,255,255,.08);}
+  /* Provisioning */
+  .pv-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:14px;}
+  .pv-stat{background:var(--card-bg);border:.5px solid var(--card-border);border-radius:var(--radius);padding:12px 14px;cursor:pointer;}
+  .pv-stat-n{font-family:'Bebas Neue',sans-serif;font-size:30px;letter-spacing:1px;line-height:1;color:var(--text);}
+  .pv-stat-l{font-size:10px;text-transform:uppercase;letter-spacing:1.2px;color:var(--text-dim);margin-top:4px;}
+  .pv-stat.warn .pv-stat-n{color:var(--warn);} .pv-stat.due .pv-stat-n{color:var(--danger);}
+  .pv-step{display:inline-flex;align-items:center;gap:2px;}
+  .pv-step button{width:30px;height:30px;border-radius:15px;border:.5px solid var(--card-border);background:rgba(255,255,255,.04);
+    color:var(--text);font-size:16px;line-height:1;cursor:pointer;-webkit-tap-highlight-color:transparent;}
+  .pv-step button:active{background:rgba(200,146,42,.2);}
+  .pv-qty{display:inline-block;min-width:44px;text-align:center;font-family:'DM Mono',monospace;font-size:13px;}
+  .pv-qty.low{color:var(--warn);} .pv-qty.out{color:var(--danger);}
+  .pv-unit{font-size:10px;color:var(--text-dim);margin-left:2px;}
+  .pv-exp.soon{color:var(--warn);} .pv-exp.past{color:var(--danger);}
+  .pv-buy{font-family:'DM Mono',monospace;font-size:12px;color:var(--brass-light);}
+  .pv-empty{padding:28px;text-align:center;color:var(--text-dim);font-size:13px;}
+  .scan-btn{background:transparent;color:var(--brass-light);border:.5px solid var(--brass);border-radius:16px;padding:7px 16px;
+    font-family:'DM Sans',sans-serif;font-size:12px;font-weight:500;cursor:pointer;letter-spacing:.3px;white-space:nowrap;}
+  .pv-scan-box{position:relative;border-radius:12px;overflow:hidden;background:#000;aspect-ratio:4/3;}
+  .pv-scan-box video{width:100%;height:100%;object-fit:cover;display:block;}
+  .pv-scan-line{position:absolute;left:10%;right:10%;top:50%;height:2px;background:var(--danger);box-shadow:0 0 8px var(--danger);opacity:.8;}
+  .pv-scan-msg{margin-top:12px;font-size:14px;color:var(--text);min-height:20px;}
+  .pv-scan-msg.ok{color:var(--good);} .pv-scan-msg.err{color:var(--warn);}
 
   /* OVERLAY */
   .overlay{display:none;position:fixed;inset:0;z-index:9999;background:rgba(6,16,30,.88);
@@ -335,6 +358,7 @@
     <button class="tab" data-tab="cameras" onclick="switchTab('cameras')">Cameras</button>
     <button class="tab" data-tab="tanks" onclick="switchTab('tanks')">Tanks</button>
     <button class="tab" data-tab="maintenance" onclick="switchTab('maintenance')">Maintenance</button>
+    <button class="tab" data-tab="provisioning" onclick="switchTab('provisioning')">Provisioning</button>
     <button class="tab" data-tab="documents" onclick="switchTab('documents')">Documents</button>
     <button onclick="voiceToggle()" id="mic-btn" title="Voice control" style="display:none;">🎤</button>
   </div>
@@ -433,6 +457,19 @@
             </tr>
           </thead>
           <tbody id="spare-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- PROVISIONING -->
+    <div class="view" id="view-provisioning">
+      <div style="height:16px;"></div>
+      <div class="pv-stats" id="pv-stats"></div>
+      <div class="filter-row" id="pv-filters"></div>
+      <div class="log-table-wrap">
+        <table>
+          <thead id="pv-thead"></thead>
+          <tbody id="pv-tbody"></tbody>
         </table>
       </div>
     </div>
@@ -657,6 +694,97 @@
     </div>
   </div>
 
+  <!-- BARCODE SCAN OVERLAY -->
+  <div class="overlay" id="pv-scan-overlay">
+    <div class="overlay-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+        <span class="overlay-title">Scan Empty Item</span>
+        <button class="overlay-close" onclick="pvScanClose()">×</button>
+      </div>
+      <div class="pv-scan-box">
+        <video id="pv-scan-video" playsinline muted></video>
+        <div class="pv-scan-line"></div>
+      </div>
+      <div id="pv-scan-msg" class="pv-scan-msg">Point the camera at the barcode.</div>
+      <div style="display:grid;grid-template-columns:1fr auto;gap:10px;margin-top:12px;">
+        <input id="pv-scan-manual" type="text" inputmode="numeric" placeholder="…or type the barcode number" class="field-input mono-input">
+        <button class="add-entry-btn" onclick="pvScanManual()">Add</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px;">
+        <button class="btn-ghost" onclick="pvScanClose()">Done</button>
+        <button class="btn-primary" style="margin-top:0;" onclick="pvScanStart()" id="pv-scan-again">Scan Another</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ADD / EDIT PROVISION OVERLAY -->
+  <div class="overlay" id="pv-overlay">
+    <div class="overlay-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;">
+        <span class="overlay-title" id="pv-overlay-title">New Item</span>
+        <button class="overlay-close" onclick="pvHideOverlay()">×</button>
+      </div>
+      <form id="pv-form" onsubmit="return false;" style="display:grid;gap:12px;">
+        <div class="field-grid-2">
+          <div>
+            <label class="field-label">Item *</label>
+            <input id="pv-name" type="text" placeholder="e.g. Coffee" class="field-input">
+          </div>
+          <div>
+            <label class="field-label">Category *</label>
+            <input id="pv-cat" type="text" list="pv-cat-list" placeholder="Select or type…" class="field-input" autocomplete="off">
+            <datalist id="pv-cat-list"></datalist>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:12px;">
+          <div>
+            <label class="field-label">On Board</label>
+            <input id="pv-qty" type="number" min="0" step="any" placeholder="0" class="field-input mono-input">
+          </div>
+          <div>
+            <label class="field-label">Restock At</label>
+            <input id="pv-min" type="number" min="0" step="any" placeholder="e.g. 1" class="field-input mono-input">
+          </div>
+          <div>
+            <label class="field-label">Stock To</label>
+            <input id="pv-par" type="number" min="0" step="any" placeholder="e.g. 4" class="field-input mono-input">
+          </div>
+          <div>
+            <label class="field-label">Unit</label>
+            <input id="pv-unit" type="text" placeholder="cans" class="field-input">
+          </div>
+        </div>
+        <div class="field-grid-2">
+          <div>
+            <label class="field-label">Stored</label>
+            <input id="pv-stored" type="text" placeholder="e.g. Galley locker" class="field-input">
+          </div>
+          <div>
+            <label class="field-label">Use By</label>
+            <input id="pv-exp" type="date" class="field-input mono-input">
+          </div>
+        </div>
+        <div class="field-grid-2">
+          <div>
+            <label class="field-label">Notes</label>
+            <input id="pv-notes" type="text" placeholder="e.g. Brand, store" class="field-input">
+          </div>
+          <div>
+            <label class="field-label">Barcode</label>
+            <input id="pv-barcode" type="text" inputmode="numeric" placeholder="Scan or type" class="field-input mono-input">
+          </div>
+        </div>
+        <label style="display:flex;align-items:center;gap:10px;font-size:13px;cursor:pointer;">
+          <input id="pv-onlist" type="checkbox" style="width:16px;height:16px;accent-color:var(--brass);"> On shopping list
+        </label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:4px;">
+          <button class="btn-ghost" onclick="pvHideOverlay()">Cancel</button>
+          <button class="btn-primary" onclick="pvSubmit()" id="pv-submit-btn">Save Item</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- ADD / EDIT SPARE OVERLAY -->
   <div class="overlay" id="spare-overlay">
     <div class="overlay-card">
@@ -868,6 +996,7 @@ const LS_BOAT_PHOTO = 'ss_boat_photo';
 const LS_COMPONENTS = 'ss_components';
 const LS_SYSTEMS    = 'ss_systems';
 const LS_SPARES      = 'ss_spares';
+const LS_PROVISIONS  = 'ss_provisions';
 
 const SEED_LOG = [
   {date:'6/1/2026',  hours:3137, system:'Stb Engine',  component:'Oil',           part:'NAPA 5168',      action:'Replaced', notes:''},
@@ -909,6 +1038,7 @@ const TAB_DEFS = [
   { name:'cameras', label:'Cameras' },
   { name:'tanks', label:'Tanks' },
   { name:'maintenance', label:'Maintenance' },
+  { name:'provisioning', label:'Provisioning' },
   { name:'documents', label:'Documents' },
 ];
 const SEED_SYSTEMS = [
@@ -931,6 +1061,8 @@ const SEED_COMPONENTS = [
 ];
 let COMPONENTS = [];
 let SPARES = [];
+const TAB_ORDER = ['live','weather','cameras','tanks','maintenance','provisioning','documents'];
+let PROVISIONS = [];
 
 // ── STORAGE ──
 function saveAll() {
@@ -943,6 +1075,7 @@ function saveAll() {
     localStorage.setItem(LS_COMPONENTS, JSON.stringify(COMPONENTS));
     localStorage.setItem(LS_SYSTEMS,    JSON.stringify(SYSTEMS));
     localStorage.setItem(LS_SPARES,     JSON.stringify(SPARES));
+    localStorage.setItem(LS_PROVISIONS, JSON.stringify(PROVISIONS));
   } catch(e){ console.warn('Save failed:', e); }
 }
 
@@ -985,6 +1118,7 @@ function loadAll() {
     const comps    = localStorage.getItem(LS_COMPONENTS);
     const syss     = localStorage.getItem(LS_SYSTEMS);
     const spares   = localStorage.getItem(LS_SPARES);
+    const provs    = localStorage.getItem(LS_PROVISIONS);
     let parsedLog  = log   ? JSON.parse(log)   : JSON.parse(JSON.stringify(SEED_LOG));
     let parsedIvs  = ivs   ? JSON.parse(ivs)   : SEED_INTERVALS.map(iv=>({...iv}));
     let parsedHrs  = hrs   ? JSON.parse(hrs)   : {};
@@ -1008,6 +1142,7 @@ function loadAll() {
     COMPONENTS = parsedComps;
     SYSTEMS    = parsedSys;
     SPARES     = parsedSpares;
+    PROVISIONS = provs ? JSON.parse(provs) : [];
     rebuildIntervals(parsedIvs);
 
     // First run — persist seed data and stamp version
@@ -1045,6 +1180,7 @@ function exportData() {
     components: COMPONENTS,
     systems: SYSTEMS,
     spares: SPARES,
+    provisions: PROVISIONS,
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], {type:'application/json'});
   const url  = URL.createObjectURL(blob);
@@ -1070,6 +1206,7 @@ function importData(file) {
       COMPONENTS = payload.components || [...SEED_COMPONENTS];
       SYSTEMS    = payload.systems    || JSON.parse(JSON.stringify(SEED_SYSTEMS));
       SPARES     = payload.spares     || [];
+      if (Array.isArray(payload.provisions)) PROVISIONS = payload.provisions;
       rebuildIntervals(payload.intervals || SEED_INTERVALS);
       saveAll();
       recalcHrs();
@@ -1895,6 +2032,203 @@ function deleteSpare(idx) {
   SPARES.splice(idx,1); saveAll(); buildSpareFilters(); renderSpares();
 }
 
+// ── PROVISIONING ──
+// Food, drinks and consumables on board. Each item: qty on board, "restock at" (min) and
+// "stock to" (par). Items at or below min land on the shopping list with qty to buy = par - qty.
+const PV_CATS = ['Galley','Fresh','Drinks','Household','Cleaning','First Aid & Safety'];
+const PV_CAT_COLOR = {'Galley':'#d4912a','Fresh':'#3aaa7a','Drinks':'#378add','Household':'#7f77dd','Cleaning':'#2db8b0','First Aid & Safety':'#e05c4a'};
+const PV_STARTER = [
+  {name:'Drinking water',   cat:'Drinks',  qty:0,min:6, par:24,unit:'bottles',stored:''},
+  {name:'Coffee',           cat:'Galley',  qty:0,min:1, par:2, unit:'bags',   stored:''},
+  {name:'Canned goods',     cat:'Galley',  qty:0,min:4, par:12,unit:'cans',   stored:''},
+  {name:'Pasta / rice',     cat:'Galley',  qty:0,min:1, par:3, unit:'pkts',   stored:''},
+  {name:'Eggs',             cat:'Fresh',   qty:0,min:6, par:12,unit:'',       stored:'Fridge'},
+  {name:'Milk',             cat:'Fresh',   qty:0,min:1, par:2, unit:'',       stored:'Fridge'},
+  {name:'Toilet paper',     cat:'Household',qty:0,min:4,par:12,unit:'rolls',  stored:''},
+  {name:'Paper towels',     cat:'Household',qty:0,min:2,par:6, unit:'rolls',  stored:''},
+  {name:'Propane',          cat:'Galley',  qty:0,min:1, par:2, unit:'tanks',  stored:''},
+  {name:'Trash bags',       cat:'Cleaning',qty:0,min:10,par:30,unit:'',       stored:''},
+  {name:'Sunscreen',        cat:'First Aid & Safety',qty:0,min:1,par:2,unit:'',stored:''},
+  {name:'Seasickness tabs', cat:'First Aid & Safety',qty:0,min:6,par:20,unit:'',stored:'First aid kit'},
+];
+let pvFilter = 'All';
+let pvEditIdx = null;
+function pvEsc(v){ return String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function pvNum(v){ return (v===''||v==null||isNaN(Number(v))) ? null : Number(v); }
+// On the shopping list when flagged (scanned empty / added by hand) or at/below its restock level.
+function pvIsLow(p){ if (p.onList) return true; const q=pvNum(p.qty)||0, m=pvNum(p.min); return m!=null ? q<=m : q<=0; }
+function pvNeed(p){ const q=pvNum(p.qty)||0, par=pvNum(p.par), m=pvNum(p.min); const tgt = par!=null ? par : (m!=null ? m+1 : 1); return Math.max(p.onList?1:0, +(tgt-q).toFixed(2)); }
+function pvDaysLeft(p){ if(!p.exp) return null; const d=new Date(p.exp+'T00:00:00'); const t=new Date(); t.setHours(0,0,0,0); return Math.round((d-t)/86400000); }
+function pvExpiring(p){ const d=pvDaysLeft(p); return d!=null && d<=14; }
+function pvCats(){ return [...new Set([...PV_CATS, ...PROVISIONS.map(p=>p.cat).filter(Boolean)])]; }
+function pvColor(cat){ return PV_CAT_COLOR[cat] || '#888780'; }
+
+function pvRender(){
+  if (!document.getElementById('pv-tbody')) return;
+  const low = PROVISIONS.filter(pvIsLow), exp = PROVISIONS.filter(pvExpiring);
+  document.getElementById('pv-stats').innerHTML = `
+    <div class="pv-stat" onclick="pvSetFilter('All')"><div class="pv-stat-n">${PROVISIONS.length}</div><div class="pv-stat-l">Items tracked</div></div>
+    <div class="pv-stat ${low.length?'warn':''}" onclick="pvSetFilter('Shopping')"><div class="pv-stat-n">${low.length}</div><div class="pv-stat-l">To buy</div></div>
+    <div class="pv-stat ${exp.some(p=>pvDaysLeft(p)<0)?'due':(exp.length?'warn':'')}" onclick="pvSetFilter('Use soon')"><div class="pv-stat-n">${exp.length}</div><div class="pv-stat-l">Use within 14 days</div></div>`;
+
+  const cats = [...new Set(PROVISIONS.map(p=>p.cat).filter(Boolean))];
+  const pills = ['All','Shopping','Use soon',...cats].map(c=>{
+    const lbl = c==='Shopping' ? `🛒 Shopping list${low.length?' ('+low.length+')':''}` : c;
+    return `<button class="fpill ${c===pvFilter?'active':''}" onclick="pvSetFilter('${pvEsc(c).replace(/&#39;/g,"\\'")}')">${pvEsc(lbl)}</button>`;
+  }).join('');
+  const extra = pvFilter==='Shopping' && low.length
+    ? `<button class="update-hrs-btn" onclick="pvCopyList()" style="margin-left:auto;">Copy list</button>` : '';
+  document.getElementById('pv-filters').innerHTML = `<button class="scan-btn" onclick="pvScanOpen()">📷 Scan Empty</button><button class="add-entry-btn" onclick="pvShowAdd()">+ Add Item</button>${pills}${extra}`;
+
+  let rows = PROVISIONS.map((p,i)=>({p,i}));
+  if (pvFilter==='Shopping') rows = rows.filter(r=>pvIsLow(r.p));
+  else if (pvFilter==='Use soon') rows = rows.filter(r=>pvExpiring(r.p)).sort((a,b)=>pvDaysLeft(a.p)-pvDaysLeft(b.p));
+  else if (pvFilter!=='All') rows = rows.filter(r=>r.p.cat===pvFilter);
+  if (pvFilter!=='Use soon') rows.sort((a,b)=>(a.p.cat||'').localeCompare(b.p.cat||'') || (a.p.name||'').localeCompare(b.p.name||''));
+
+  const shop = pvFilter==='Shopping';
+  document.getElementById('pv-thead').innerHTML = shop
+    ? `<tr><th>Item</th><th>Category</th><th>On Board</th><th>Buy</th><th>Notes</th><th></th></tr>`
+    : `<tr><th>Item</th><th>Category</th><th>On Board</th><th>Restock / Stock To</th><th>Stored</th><th>Use By</th><th></th></tr>`;
+
+  if (!rows.length) {
+    const msg = !PROVISIONS.length
+      ? `Nothing tracked yet. Tap <b>📷 Scan Empty</b> when something runs out, <b>+ Add Item</b>, or <a href="#" onclick="pvLoadStarter();return false;" style="color:var(--brass-light);">load a starter list</a> of common items to edit.`
+      : (shop ? 'Nothing to buy. Everything is above its restock level.' : (pvFilter==='Use soon' ? 'Nothing needs using up in the next 14 days.' : 'No items here.'));
+    document.getElementById('pv-tbody').innerHTML = `<tr><td colspan="7" class="pv-empty">${msg}</td></tr>`;
+    return;
+  }
+  document.getElementById('pv-tbody').innerHTML = rows.map(({p,i})=>{
+    const q = pvNum(p.qty)||0, col = pvColor(p.cat);
+    const qCls = q<=0 ? 'out' : (pvIsLow(p) ? 'low' : '');
+    const unit = p.unit ? `<span class="pv-unit">${pvEsc(p.unit)}</span>` : '';
+    const step = `<span class="pv-step"><button onclick="pvAdj(${i},-1)">−</button><span class="pv-qty ${qCls}">${q}${unit}</span><button onclick="pvAdj(${i},1)">+</button></span>`;
+    const catPill = `<span class="sys-pill" style="background:${col}22;color:${col};border-color:${col}66;">${pvEsc(p.cat||'—')}</span>`;
+    const acts = `<td style="white-space:nowrap;text-align:right;">
+        ${shop?`<button class="icon-btn" onclick="pvRestock(${i})" title="Bought — set to stock-to level" style="color:var(--good);">✓</button>`
+              :`<button class="icon-btn" onclick="pvToggleList(${i})" title="${p.onList?'Take off':'Put on'} shopping list" style="opacity:${p.onList?1:.45};">🛒</button>`}
+        <button class="icon-btn" onclick="pvShowEdit(${i})" title="Edit">✎</button>
+        <button class="icon-btn" onclick="pvDelete(${i})" title="Delete" style="color:var(--danger);">✕</button></td>`;
+    if (shop) return `<tr><td>${pvEsc(p.name)}</td><td>${catPill}</td><td>${step}</td>
+      <td class="pv-buy">${pvNeed(p)}${p.unit?' '+pvEsc(p.unit):''}</td>
+      <td style="color:var(--text-dim);font-size:11px;">${pvEsc(p.notes)||'—'}</td>${acts}</tr>`;
+    const d = pvDaysLeft(p);
+    const expCls = d==null ? '' : (d<0 ? 'past' : (d<=14 ? 'soon' : ''));
+    const expTxt = d==null ? '—' : `${p.exp}${d<0?' · past':(d<=14?' · '+d+'d':'')}`;
+    return `<tr><td>${pvEsc(p.name)}</td><td>${catPill}</td><td>${step}</td>
+      <td class="mono">${pvNum(p.min)??'—'} / ${pvNum(p.par)??'—'}</td>
+      <td style="color:var(--text-dim);font-size:11px;">${pvEsc(p.stored)||'—'}</td>
+      <td class="mono pv-exp ${expCls}">${pvEsc(expTxt)}</td>${acts}</tr>`;
+  }).join('');
+}
+function pvSetFilter(f){ pvFilter=f; pvRender(); }
+function pvAdj(i,d){ const p=PROVISIONS[i]; p.qty=Math.max(0, +((pvNum(p.qty)||0)+d).toFixed(2)); saveAll(); pvRender(); }
+function pvRestock(i){ const p=PROVISIONS[i]; p.qty=(pvNum(p.qty)||0)+pvNeed(p); p.onList=false; saveAll(); pvRender(); }
+function pvToggleList(i){ const p=PROVISIONS[i]; p.onList=!p.onList; saveAll(); pvRender(); }
+function pvLoadStarter(){ PROVISIONS = PV_STARTER.map(p=>({...p, exp:'', notes:''})); saveAll(); pvRender(); }
+function pvCopyList(){
+  const txt = PROVISIONS.filter(pvIsLow).map(p=>`• ${p.name} — ${pvNeed(p)}${p.unit?' '+p.unit:''}`).join('\n');
+  const done = ()=>{ if (typeof voiceBubble==='function') voiceBubble(null,'Shopping list copied'); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done, ()=>prompt('Shopping list', txt));
+  else prompt('Shopping list', txt);
+}
+function pvFillCats(){ document.getElementById('pv-cat-list').innerHTML = pvCats().map(c=>`<option value="${pvEsc(c)}">`).join(''); }
+function pvShowAdd(){
+  pvEditIdx=null; pvFillCats();
+  document.getElementById('pv-overlay-title').textContent='New Item';
+  document.getElementById('pv-submit-btn').textContent='Save Item';
+  document.getElementById('pv-form').reset();
+  if (pvFilter!=='All' && pvFilter!=='Shopping' && pvFilter!=='Use soon') document.getElementById('pv-cat').value=pvFilter;
+  document.getElementById('pv-overlay').style.display='flex';
+}
+function pvShowEdit(i){
+  pvEditIdx=i; pvFillCats(); const p=PROVISIONS[i];
+  document.getElementById('pv-overlay-title').textContent='Edit Item';
+  document.getElementById('pv-submit-btn').textContent='Update Item';
+  [['pv-name','name'],['pv-cat','cat'],['pv-qty','qty'],['pv-min','min'],['pv-par','par'],['pv-unit','unit'],['pv-stored','stored'],['pv-exp','exp'],['pv-notes','notes'],['pv-barcode','barcode']]
+    .forEach(([id,k])=>{ document.getElementById(id).value = p[k]??''; });
+  document.getElementById('pv-onlist').checked = !!p.onList;
+  document.getElementById('pv-overlay').style.display='flex';
+}
+function pvHideOverlay(){ document.getElementById('pv-overlay').style.display='none'; document.getElementById('pv-form').reset(); pvEditIdx=null; }
+function pvSubmit(){
+  const v=id=>document.getElementById(id).value.trim();
+  const name=v('pv-name'), cat=v('pv-cat');
+  if (!name||!cat){ alert('Item and Category are required.'); return; }
+  const entry={name,cat,qty:pvNum(v('pv-qty'))||0,min:pvNum(v('pv-min')),par:pvNum(v('pv-par')),unit:v('pv-unit'),stored:v('pv-stored'),exp:v('pv-exp'),notes:v('pv-notes'),
+               barcode:v('pv-barcode'),onList:document.getElementById('pv-onlist').checked};
+  if (pvEditIdx!==null) PROVISIONS[pvEditIdx]=entry; else PROVISIONS.push(entry);
+  saveAll(); pvHideOverlay(); pvRender();
+}
+// ── Barcode scan: "this one's empty" ──
+// Uses Chrome's built-in BarcodeDetector (Android) on the tablet camera. A known barcode takes one
+// off the on-board count and puts the item on the shopping list. An unknown one is looked up on
+// Open Food Facts (free product database, needs internet) to pre-fill the name, then saved.
+let _pvStream=null, _pvDetector=null, _pvScanTimer=null, _pvLastCode='', _pvLastAt=0;
+function pvScanMsg(t,cls){ const m=document.getElementById('pv-scan-msg'); m.textContent=t; m.className='pv-scan-msg '+(cls||''); }
+function pvScanOpen(){ document.getElementById('pv-scan-overlay').style.display='flex'; document.getElementById('pv-scan-manual').value=''; pvScanStart(); }
+async function pvScanStart(){
+  pvScanStop();
+  document.getElementById('pv-scan-again').style.display='none';
+  if (!('BarcodeDetector' in window)) { pvScanMsg('This browser can’t read barcodes from the camera. Type the number below.','err'); return; }
+  try {
+    _pvDetector = _pvDetector || new BarcodeDetector({formats:['ean_13','ean_8','upc_a','upc_e','code_128','code_39','itf']});
+    _pvStream = await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280},height:{ideal:720}},audio:false});
+    const v=document.getElementById('pv-scan-video'); v.srcObject=_pvStream; await v.play();
+    pvScanMsg('Point the camera at the barcode.');
+    const tick = async ()=>{
+      if (!_pvStream) return;
+      try {
+        const codes = await _pvDetector.detect(v);
+        if (codes.length) { const c=codes[0].rawValue; if (c!==_pvLastCode || Date.now()-_pvLastAt>3000) { _pvLastCode=c; _pvLastAt=Date.now(); pvScanStop(); pvHandleCode(c); return; } }
+      } catch(e) {}
+      _pvScanTimer=setTimeout(tick,250);
+    };
+    tick();
+  } catch(e) { pvScanMsg('Camera not available: '+(e.message||e.name)+'. Type the number below.','err'); }
+}
+function pvScanStop(){
+  clearTimeout(_pvScanTimer); _pvScanTimer=null;
+  if (_pvStream) { _pvStream.getTracks().forEach(t=>t.stop()); _pvStream=null; }
+  const v=document.getElementById('pv-scan-video'); if (v) v.srcObject=null;
+}
+function pvScanClose(){ pvScanStop(); document.getElementById('pv-scan-overlay').style.display='none'; }
+function pvScanManual(){ const c=document.getElementById('pv-scan-manual').value.trim(); if (!c) return; pvScanStop(); pvHandleCode(c); document.getElementById('pv-scan-manual').value=''; }
+function pvBeep(){ try { const a=new (window.AudioContext||window.webkitAudioContext)(), o=a.createOscillator(), g=a.createGain(); o.frequency.value=1200; g.gain.value=.08; o.connect(g); g.connect(a.destination); o.start(); o.stop(a.currentTime+.12); } catch(e){} }
+async function pvHandleCode(code){
+  pvBeep();
+  document.getElementById('pv-scan-again').style.display='';
+  const i = PROVISIONS.findIndex(p=>p.barcode===code);
+  if (i>=0) {
+    const p=PROVISIONS[i];
+    p.qty=Math.max(0,(pvNum(p.qty)||0)-1); p.onList=true; saveAll(); pvRender();
+    pvScanMsg(`✓ ${p.name} added to the shopping list (${p.qty}${p.unit?' '+p.unit:''} left on board).`,'ok');
+    return;
+  }
+  pvScanMsg('New barcode '+code+'. Looking it up…');
+  let name='', brand='', qtyTxt='';
+  try {
+    const r = await fetchT('https://world.openfoodfacts.org/api/v2/product/'+encodeURIComponent(code)+'.json?fields=product_name,brands,quantity', 5000);
+    const j = await r.json();
+    if (j && j.product) { name=j.product.product_name||''; brand=(j.product.brands||'').split(',')[0].trim(); qtyTxt=j.product.quantity||''; }
+  } catch(e) {}
+  pvScanClose();
+  pvShowAdd();
+  document.getElementById('pv-overlay-title').textContent = name ? 'New Item (found)' : 'New Item (name it)';
+  document.getElementById('pv-name').value = name;
+  document.getElementById('pv-notes').value = [brand,qtyTxt].filter(Boolean).join(' · ');
+  document.getElementById('pv-barcode').value = code;
+  document.getElementById('pv-qty').value = 0;
+  document.getElementById('pv-onlist').checked = true;
+  if (!document.getElementById('pv-cat').value) document.getElementById('pv-cat').value='Galley';
+  if (!name) setTimeout(()=>document.getElementById('pv-name').focus(),50);
+}
+function pvDelete(i){
+  const p=PROVISIONS[i];
+  if (!confirm(`Delete this item?\n\n${p.name}`)) return;
+  PROVISIONS.splice(i,1); saveAll(); pvRender();
+}
+
 // ── INTERVALS ──
 let intChartInst=null;
 let editIvIdx=null;
@@ -2079,7 +2413,7 @@ let activeMaintSub = 'overview';
 function switchTab(name) {
   const topName = MAINT_SUBS.includes(name) ? 'maintenance' : name;
   document.querySelectorAll('.tab').forEach((t,i)=>{
-    t.classList.toggle('active',['live','weather','cameras','tanks','maintenance','documents'][i]===topName);
+    t.classList.toggle('active',TAB_ORDER[i]===topName);
   });
   const subtabBar = document.getElementById('maint-subtabs');
   if (subtabBar) subtabBar.style.display = topName==='maintenance' ? 'flex' : 'none';
@@ -2102,6 +2436,7 @@ function switchTab(name) {
     camStopAll();
   }
   if (topName === 'tanks') tankRender();
+  if (topName === 'provisioning') pvRender();
 }
 
 function switchMaintSubtab(sub) {
@@ -2115,7 +2450,7 @@ function switchMaintSubtab(sub) {
 }
 
 // ── REFRESH ──
-function refreshAll() { buildOverview(); buildLogFilters(); renderLog(); buildIntervals(); buildSpareFilters(); renderSpares(); }
+function refreshAll() { buildOverview(); buildLogFilters(); renderLog(); buildIntervals(); buildSpareFilters(); renderSpares(); pvRender(); }
 
 // ── VRM LIVE ──
 const VRM_REFRESH_MS = 10000;
@@ -3740,7 +4075,6 @@ vrmInit();
 // ── OVERNIGHT SELF-HEAL ──
 // Screen-off / tablet sleep freezes timers and drops WebRTC + BLE links. On wake,
 // kick everything; after a long sleep (or if live data stays stale) reload to a clean state.
-const TAB_ORDER = ['live','weather','cameras','tanks','maintenance','documents'];
 function appActiveTab() {
   const tabs = Array.from(document.querySelectorAll('.tab'));
   const i = tabs.findIndex(t => t.classList.contains('active'));
@@ -3816,6 +4150,7 @@ const VOICE_TABS = [
   ['weather',     /\b(weather|wind|windy|forecast|map)\b/],
   ['cameras',     /\b(cameras?|video)\b/],
   ['tanks',       /\btanks?\b/],
+  ['provisioning',/\b(provisions?|provisioning|groceries|grocery|shopping( list)?|food|pantry|stores)\b/],
   ['documents',   /\b(documents?|docs|manuals?|papers)\b/],
 ];
 const VOICE_QUESTION = /\b(what|what's|whats|how|status|levels?|tell|read|report|check)\b/;
