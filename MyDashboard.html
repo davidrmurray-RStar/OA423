@@ -3653,14 +3653,28 @@ async function appUpdate() {
   }
   set('⬇ Check Termux'); btn.disabled = false;
 }
+// Restart the local server, then wait until it answers again (new start time) before
+// reloading. Reloading on a fixed timer landed on Chrome's "can't connect" page if the
+// server took a moment longer, and that page never retries.
 async function serverRestart() {
   const btn = document.getElementById('srv-restart-btn');
-  if (btn) { btn.disabled = true; btn.textContent = '↺ …'; }
-  try {
-    await fetch('/api/restart-server');
-  } catch(e) {}
-  // wait 4s for run.sh loop to bring it back, then reload
-  setTimeout(() => location.reload(), 4000);
+  const set = t => { if (btn) btn.textContent = t; };
+  if (btn) btn.disabled = true;
+  set('↺ …');
+  let before = null;
+  try { before = (await (await fetchT('/api/version', 4000)).json()).started; } catch(e) {}
+  try { await fetchT('/api/restart-server', 4000); } catch(e) {}
+  const t0 = Date.now();
+  await new Promise(r => setTimeout(r, 1500));
+  while (Date.now() - t0 < 60000) {
+    try {
+      const s = (await (await fetchT('/api/version', 2500)).json()).started;
+      if (s && s !== before) { set('↺ ✓'); setTimeout(() => location.reload(), 500); return; }
+    } catch(e) {}
+    set('↺ ' + Math.round((Date.now() - t0) / 1000) + 's');
+    await new Promise(r => setTimeout(r, 1500));
+  }
+  set('↺ Check Termux'); if (btn) btn.disabled = false;
 }
 
 function vrmForceRefresh() {

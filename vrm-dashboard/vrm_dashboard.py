@@ -578,8 +578,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, b'{"ok":true}', "application/json")
 
         if path == "/api/restart-server":
+            # Restart in place: re-exec this same process (same pid, same command line), so the
+            # server comes back even when run.sh's restart loop is no longer running. Exiting
+            # and relying on the loop left the dashboard dead whenever Android had killed the loop.
             self._send(200, b'{"ok":true}', "application/json")
-            threading.Thread(target=lambda: (time.sleep(1), os._exit(0)), daemon=True).start()
+            threading.Thread(target=_restart_self, daemon=True).start()
             return
 
         if path == "/api/restart-camera":
@@ -638,6 +641,17 @@ def watchdog(server):
             print("\nno page connected - shutting down.")
             break
     threading.Thread(target=server.shutdown, daemon=True).start()
+
+
+def _restart_self():
+    time.sleep(1)                                   # let the reply reach the browser
+    try:
+        sys.stdout.flush(); sys.stderr.flush()
+        argv = list(getattr(sys, "orig_argv", None) or [sys.executable] + sys.argv)
+        os.execv(sys.executable, argv)              # never returns on success
+    except Exception as e:
+        print(f"[{time.ctime()}] in-place restart failed ({e}), exiting for run.sh loop", file=sys.stderr)
+        os._exit(0)
 
 
 def main():

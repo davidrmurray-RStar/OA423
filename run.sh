@@ -69,7 +69,15 @@ done
 # "python3 vrm_dashboard.py". Anchored both ends so the loop and ssh commands never match.
 SERVER_RE='^(python3 )?([^ ]*/)?python3 vrm_dashboard\.py$'
 LOOP_PID=$(cat ~/.vrm-loop.pid 2>/dev/null)
-if { [ -n "$LOOP_PID" ] && grep -qa VRM_TOKEN "/proc/$LOOP_PID/cmdline" 2>/dev/null; } || pgrep -f "$SERVER_RE" > /dev/null 2>&1; then
+LOOP_ALIVE=""
+[ -n "$LOOP_PID" ] && grep -qa VRM_TOKEN "/proc/$LOOP_PID/cmdline" 2>/dev/null && LOOP_ALIVE=1
+if [ -z "$LOOP_ALIVE" ] && pgrep -f "$SERVER_RE" > /dev/null 2>&1; then
+  # Server running without its restart loop (Android can kill the loop): replace it with a
+  # looped one, otherwise a later code update or restart would leave no server at all.
+  pkill -f "$SERVER_RE"; sleep 1
+  echo "VRM dashboard was running without its restart loop; restarting it"
+fi
+if [ -n "$LOOP_ALIVE" ]; then
   if [ -n "$OLD_REV" ] && [ "$OLD_REV" != "$NEW_REV" ]; then
     pkill -f "$SERVER_RE"  # server only, not the restart loop; loop restarts it in ~3s
     echo "VRM dashboard restarting with new code"
