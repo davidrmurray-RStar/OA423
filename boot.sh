@@ -14,5 +14,7 @@ for i in $(seq 1 60); do
   sleep 2
 done
 
-am start -a android.intent.action.VIEW -d "http://localhost:8787/" >> "$LOG" 2>&1
+# application_id makes Chrome reuse the dashboard's tab instead of opening a new one each boot
+am start -a android.intent.action.VIEW -d "http://localhost:8787/" \
+  -e com.android.browser.application_id oa423 >> "$LOG" 2>&1
 echo "[$(date)] boot done (server wait loops: $i)" >> "$LOG"

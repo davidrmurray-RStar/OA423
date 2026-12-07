@@ -4124,6 +4124,10 @@ window.addEventListener('online', appHeal);
 setInterval(() => {
   const today = new Date().toDateString();
   if (today !== _appDay) { _appDay = today; refreshAll(); }          // due/overdue dates roll over at midnight
+  // nightly fresh start (~4 AM, once the page has run 6 h+): long-running tabs slowly use more
+  // memory until Chrome kills them ("Aw, Snap!"), which the page can't recover from itself
+  const h = new Date().getHours();
+  if (h === 4 && Date.now() - _appLoadedAt > 6 * 3600 * 1000 && appSafeToReload()) { appReload(); return; }
   // no good live data since load / last OK → reload, backing off so a genuinely-off Cerbo doesn't loop
   const n = appHealN(), wait = Math.min(STALE_RELOAD_MS * Math.pow(2, n), 60 * 60 * 1000);
   if (!document.hidden && Date.now() - (_liveLastOk || _appLoadedAt) > wait && appSafeToReload()) {
