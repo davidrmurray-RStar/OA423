@@ -628,6 +628,50 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(status, json.dumps(reply).encode(), "application/json")
 
 
+# Page watchdog (tablet only). The dashboard page sends /heartbeat every 3 s. If Chrome's
+# tab crashes ("Aw, Snap!"), the page's own self-heal code is dead too, so nothing reloads
+# it. When heartbeats have been missing for PAGE_DEAD_S, re-open the dashboard with
+# Android's `am start`; the application_id extra makes Chrome reuse the same tab rather
+# than piling up new ones. Backs off (10, 20, 40, 60 min) until heartbeats come back, so a
+# screen that is simply off, or the user in another app, isn't disturbed over and over.
+PAGE_DEAD_S = float(os.environ.get("VRM_PAGE_DEAD_S", "600"))
+PAGE_APP_ID = "oa423"
+
+
+def page_open_cmd(url):
+    return ["am", "start", "-a", "android.intent.action.VIEW", "-d", url,
+            "-e", "com.android.browser.application_id", PAGE_APP_ID]
+
+
+def _page_watchdog_start():
+    import shutil
+    if AUTOSTOP or PAGE_DEAD_S <= 0 or not shutil.which("am"):
+        return                                    # not on the tablet (or disabled)
+
+    def loop():
+        tries, last_try = 0, 0.0
+        while True:
+            time.sleep(15)
+            now = time.time()
+            since = STATE["last_beat"] if STATE["beat_seen"] else STATE["started"]
+            if STATE["beat_seen"] and now - STATE["last_beat"] < 30:
+                tries = 0                         # page is alive
+                continue
+            wait = min(PAGE_DEAD_S * (2 ** tries), 3600)
+            if now - since < PAGE_DEAD_S or now - last_try < wait:
+                continue
+            url = f"http://localhost:{PORT}/?tab=live"
+            print(f"[{time.ctime()}] no heartbeat from the dashboard page for "
+                  f"{int(now - since)} s - re-opening it", file=sys.stderr)
+            try:
+                subprocess.run(page_open_cmd(url), capture_output=True, timeout=20)
+            except Exception as e:
+                print(f"page watchdog: {e}", file=sys.stderr)
+            tries, last_try = tries + 1, now
+
+    threading.Thread(target=loop, daemon=True).start()
+
+
 def watchdog(server):
     """Stop the server shortly after the browser tab stops sending heartbeats."""
     while True:
@@ -662,6 +706,7 @@ def main():
         sys.exit(1)
     _mqtt_bridge_start()
     _draw_start()
+    _page_watchdog_start()
     server = QuietServer(("0.0.0.0", PORT), Handler)
     url = f"http://localhost:{server.server_address[1]}/"
     try:
