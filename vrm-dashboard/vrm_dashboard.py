@@ -146,7 +146,58 @@ DRAW_SHORE_DEBOUNCE_S = 30   # shore must stay changed this long (transfer switc
 DRAW_MIN_S = 10 * 60         # need 10 min of data before showing an estimate
 DRAW_MAX_GAP_S = 120         # longer gaps (server down) are not integrated
 DRAW_LEARN_SOC = 3.0         # learn capacity once SOC has dropped this many %
-BATT_CAPACITY_AH = float(os.environ.get("BATT_CAPACITY_AH", "560") or 0)  # 24 V 560 Ah LiFePO4 house bank
+BATT_CAPACITY_AH = float(os.environ.get("BATT_CAPACITY_AH", "560") or 0)  # fallback if no banks are defined
+
+# 24 V house banks, in parallel behind one shunt. The SOC gauge has a toggle per bank; the
+# hours-left estimate uses the combined Ah of the banks switched on. The selection is saved
+# in BANKS_FILE so the tablet keeps it across restarts. SOC % itself is not rescaled: banks
+# in parallel sit at the same voltage and so at about the same SOC, so only the Ah behind
+# that % changes when a bank is taken off line.
+BATT_BANKS = [
+    {"id": "b1", "name": "Bank 1", "ah": 280},
+    {"id": "b2", "name": "Bank 2", "ah": 280},
+    {"id": "b3", "name": "Bank 3", "ah": 200},
+]
+BANKS_FILE = HERE / ".battery_banks.json"
+_banks_lock = threading.Lock()
+_banks_on = {b["id"] for b in BATT_BANKS}      # all on until the user changes it
+
+
+def _banks_load():
+    global _banks_on
+    try:
+        on = json.loads(BANKS_FILE.read_text()).get("online")
+        if isinstance(on, list):
+            _banks_on = {b["id"] for b in BATT_BANKS if b["id"] in on}
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def banks_status():
+    with _banks_lock:
+        on = set(_banks_on)
+    return {"banks": [dict(b, on=b["id"] in on) for b in BATT_BANKS],
+            "total_ah": sum(b["ah"] for b in BATT_BANKS if b["id"] in on)}
+
+
+def banks_write(body: bytes):
+    """POST /api/banks {"online": ["b1", "b3"]} → saves the selection, returns banks_status()."""
+    global _banks_on
+    try:
+        on = json.loads(body or b"{}").get("online")
+        if not isinstance(on, list):
+            raise ValueError
+    except (ValueError, AttributeError):
+        return 400, {"ok": False, "error": "expected {\"online\": [bank ids]}"}
+    with _banks_lock:
+        _banks_on = {b["id"] for b in BATT_BANKS if b["id"] in on}
+        try:
+            tmp = BANKS_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"online": sorted(_banks_on)}))
+            tmp.replace(BANKS_FILE)
+        except OSError as e:
+            print(f"banks: could not save selection: {e}", file=sys.stderr)
+    return 200, dict(banks_status(), ok=True)
 
 _draw_lock = threading.Lock()
 _draw = {"shore": None, "pend": None, "pend_since": 0, "cur": None, "last": None}
@@ -268,11 +319,17 @@ def draw_status():
         return out
     secs = per.get("secs") or 0
     avg = per["ah"] / (secs / 3600) if secs > 0 else None
-    rem, src = _capacity_ah(cache, soc)
-    if rem is None and soc is not None and BATT_CAPACITY_AH > 0:
-        rem, src = BATT_CAPACITY_AH * soc / 100, "setting"
+    if BATT_BANKS:                                # banks switched on at the SOC gauge
+        cap = banks_status()["total_ah"]
+        rem, src = (cap * soc / 100, "banks") if soc is not None else (None, None)
+        if cap <= 0:
+            rem, src = 0.0, "banks"
+    else:
+        rem, src = _capacity_ah(cache, soc)
+        if rem is None and soc is not None and BATT_CAPACITY_AH > 0:
+            rem, src = BATT_CAPACITY_AH * soc / 100, "setting"
     drop = (per.get("soc0") or 0) - (per.get("soc") or 0)
-    if rem is None and soc is not None and drop >= DRAW_LEARN_SOC and per["ah"] > 0:
+    if rem is None and not BATT_BANKS and soc is not None and drop >= DRAW_LEARN_SOC and per["ah"] > 0:
         rem, src = per["ah"] / drop * soc, "learned"
     hours = rem / avg if (rem is not None and avg and avg > 0.2) else None
     out["period"] = {
@@ -281,11 +338,13 @@ def draw_status():
         "avg_a": round(avg, 2) if avg is not None else None,
         "ready": secs >= DRAW_MIN_S, "partial": bool(per.get("partial")),
         "hours": round(hours, 1) if hours is not None else None, "cap_src": src,
+        "rem_ah": round(rem) if rem is not None else None,
     }
     return out
 
 
 def _draw_start():
+    _banks_load()
     _draw_load()
 
     def loop():
@@ -548,7 +607,7 @@ class Handler(BaseHTTPRequestHandler):
             with _live_lock:
                 data = dict(_live_cache)
             body = json.dumps({"ok": True, "connected": _live_connected, "data": data,
-                               "draw": draw_status()}).encode()
+                               "draw": draw_status(), "banks": banks_status()}).encode()
             return self._send(200, body, "application/json")
 
         if path == "/api/shore-limit":
@@ -617,7 +676,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        writers = {"/api/shore-limit": shore_limit_write, "/api/orion": orion_write}
+        writers = {"/api/shore-limit": shore_limit_write, "/api/orion": orion_write,
+                   "/api/banks": banks_write}
         if path not in writers:
             return self._send(404, b"not found", "text/plain")
         try:
