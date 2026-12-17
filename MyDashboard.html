@@ -168,6 +168,19 @@
   .vrm-offline{background:var(--card-bg);border:.5px solid var(--card-border);border-radius:var(--radius);padding:32px 24px;text-align:center;color:var(--text-dim);font-size:13px;line-height:1.6;}
   .vrm-offline code{font-family:'DM Mono',monospace;font-size:11px;background:rgba(255,255,255,.06);padding:2px 8px;border-radius:6px;}
   .vrm-card{background:var(--card-bg);border:.5px solid var(--card-border);border-radius:var(--radius);padding:14px;}
+  .soc-banks{display:flex;justify-content:center;align-items:center;gap:8px;flex-wrap:wrap;}
+  .soc-banks:empty{display:none;}
+  .soc-bank{display:flex;flex-direction:column;align-items:center;min-width:84px;padding:4px 10px;border-radius:12px;cursor:pointer;
+    border:1px solid var(--card-border);background:rgba(255,255,255,.03);color:var(--text-dim);font-family:'DM Sans',sans-serif;
+    -webkit-tap-highlight-color:transparent;transition:background .15s,border-color .15s,color .15s;}
+  .soc-bank b{font-size:13px;font-weight:700;letter-spacing:.5px;line-height:1.2;}
+  .soc-bank b:before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:1px;border:1.5px solid currentColor;}
+  .soc-bank span{font-family:'DM Mono',monospace;font-size:11px;line-height:1.2;}
+  .soc-bank.on{border-color:#36c2a4;background:rgba(54,194,164,.14);color:var(--text);}
+  .soc-bank.on b:before{background:#36c2a4;border-color:#36c2a4;}
+  .soc-bank:not(.on) span{text-decoration:line-through;}
+  .soc-banks-total{font-family:'DM Mono',monospace;font-size:11px;color:var(--text-dim);margin-left:4px;text-align:center;line-height:1.2;}
+  .soc-banks-total b{display:block;font-size:15px;color:var(--text);}
   .vrm-card-label{font-size:10px;text-transform:uppercase;letter-spacing:1.5px;color:var(--text-dim);text-align:center;margin-top:6px;}
   .vrm-legend{display:flex;flex-wrap:wrap;gap:4px 10px;justify-content:center;margin-top:8px;}
   .vrm-legend span{display:flex;align-items:center;gap:4px;font-size:9px;color:var(--text-dim);}
@@ -2600,6 +2613,7 @@ function socDrawClock(ms){var t=new Date(ms);return ['Sun','Mon','Tue','Wed','Th
 function socDrawText(){
   var d=_socDraw;if(!d||d.shore===null||d.shore===undefined)return null;
   var p=d.period;
+  if(_socBanks&&_socBanks.total_ah<=0)return {main:'No banks selected',sub:'Tap a bank below to switch it on',dim:true};
   if(d.shore){
     if(!p||!p.ready)return {main:'On shore power',sub:'Estimate starts when shore power is unplugged',dim:true};
     return {main:'On shore power',sub:'Last trip avg '+p.avg_a.toFixed(1)+' A'+(p.hours!=null?' \u2192 \u2248 '+socDrawFmtH(p.hours)+' at this SOC':''),dim:true};
@@ -2608,7 +2622,34 @@ function socDrawText(){
   if(!p.ready)return {main:'Learning draw\u2026',sub:Math.floor(p.secs/60)+' of 10 min recorded off shore',dim:true};
   if(p.avg_a==null||p.avg_a<=0.2)return {main:'Not draining',sub:'Avg '+(p.avg_a||0).toFixed(1)+' A off shore (solar or charging)',dim:false};
   if(p.hours==null)return {main:'Avg draw '+p.avg_a.toFixed(1)+' A',sub:'Hours left once 3% SOC has been used',dim:true};
-  return {main:'\u2248 '+socDrawFmtH(p.hours)+' left',sub:'avg '+p.avg_a.toFixed(1)+' A off shore '+socDrawFmtH(p.secs/3600)+' \u00b7 empty ~'+socDrawClock(Date.now()+p.hours*3600e3),dim:false};
+  return {main:'\u2248 '+socDrawFmtH(p.hours)+' left',sub:(p.rem_ah!=null?p.rem_ah+' Ah \u00b7 ':'')+'avg '+p.avg_a.toFixed(1)+' A off shore '+socDrawFmtH(p.secs/3600)+' \u00b7 empty ~'+socDrawClock(Date.now()+p.hours*3600e3),dim:false};
+}
+// Battery bank selector under the SOC gauge: one toggle per 24 V bank. The server keeps the
+// selection (/api/banks) and uses the Ah of the banks switched on for the hours-left estimate.
+var _socBanks=null,_socBanksJ='',_socBanksHold=0;
+function socBanksRender(){
+  var el=document.getElementById('socBanks');if(!el)return;
+  var b=_socBanks;if(!b||!b.banks||!b.banks.length){el.innerHTML='';return;}
+  el.innerHTML=b.banks.map(function(k){
+    return '<button class="soc-bank'+(k.on?' on':'')+'" onclick="socBankToggle(\''+k.id+'\')" aria-pressed="'+(k.on?'true':'false')+'">'+
+      '<b>'+k.name+'</b><span>'+k.ah+' Ah</span></button>';
+  }).join('')+'<div class="soc-banks-total"><b>'+b.total_ah+' Ah</b>online</div>';
+}
+function socBanksSet(b,force){
+  if(!b||(!force&&Date.now()<_socBanksHold))return;
+  var j=JSON.stringify(b);if(j===_socBanksJ)return;
+  _socBanksJ=j;_socBanks=b;socBanksRender();if(_vrmSocReady)_vrmSocChart.setOption({});
+}
+function socBankToggle(id){
+  if(!_socBanks)return;
+  var banks=_socBanks.banks.map(function(k){return Object.assign({},k,{on:k.id===id?!k.on:k.on});});
+  var tot=banks.reduce(function(a,k){return a+(k.on?k.ah:0);},0);
+  _socBanksHold=Date.now()+4000;                       // don't let a poll in flight flip it back
+  socBanksSet({banks:banks,total_ah:tot},true);
+  fetch('/api/banks',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({online:banks.filter(function(k){return k.on;}).map(function(k){return k.id;})})})
+    .then(function(r){return r.json();}).then(function(j){if(j&&j.ok){_socBanksHold=0;socBanksSet({banks:j.banks,total_ah:j.total_ah},true);}})
+    .catch(function(){_socBanksHold=0;});
 }
 (function(){
   var el=document.getElementById('gc-soc');if(!el)return;
@@ -2655,7 +2696,7 @@ function socDrawText(){
     [0,25,50,75,100].forEach(function(p){var x=xAt(p/100);ticks+='<line x1="'+x+'" x2="'+x+'" y1="'+(base+4)+'" y2="'+(base+11)+'" stroke="'+AX+'" stroke-width="2"/><text x="'+x+'" y="'+(base+24)+'" text-anchor="middle" font-size="12" fill="'+AX+'" font-family="DM Mono,monospace">'+p+'</text>';});
     [20,22,24,26,28].forEach(function(v){var y=yV(v);ticks+='<line x1="'+(x0-6)+'" x2="'+x0+'" y1="'+y+'" y2="'+y+'" stroke="'+AX+'" stroke-width="2"/><line x1="'+x0+'" x2="'+x1+'" y1="'+y+'" y2="'+y+'" stroke="'+AX+'" stroke-opacity=".12" stroke-dasharray="3 5"/><text x="'+(x0-10)+'" y="'+(y+4)+'" text-anchor="end" font-size="12" fill="'+AX+'" font-family="DM Mono,monospace">'+v+'</text>';});
     ticks+='<text x="'+(x0-10)+'" y="'+(top-8)+'" text-anchor="end" font-size="11" fill="'+AX+'" font-family="DM Mono,monospace">V</text>';
-    return '<svg viewBox="0 0 '+W+' '+(H+10)+'" style="width:92%;display:block" role="img" aria-label="Battery '+Math.round(soc)+' percent">'+
+    return '<svg viewBox="0 0 '+W+' '+(H+10)+'" style="width:86%;display:block" role="img" aria-label="Battery '+Math.round(soc)+' percent">'+
      '<defs><linearGradient id="socBellG" gradientUnits="userSpaceOnUse" x1="'+x0+'" x2="'+Math.max(fx,x0+1)+'" y1="0" y2="0">'+
        '<stop offset="0" stop-color="'+shade(c,-0.55)+'"/><stop offset=".6" stop-color="'+c+'"/><stop offset="1" stop-color="'+shade(c,0.4)+'"/></linearGradient>'+
      '<linearGradient id="socBellShine" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".22"/><stop offset=".5" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".25"/></linearGradient>'+
@@ -2674,7 +2715,8 @@ function socDrawText(){
   el.innerHTML='<div id="socBellG0" style="width:100%;display:flex;justify-content:center"></div>'+
     '<div id="socBellV" style="font-family:\'DM Mono\',monospace;font-size:34px;font-weight:500;line-height:1.1"></div>'+
     '<div id="socBellSt" style="font-size:18px;font-weight:700;letter-spacing:.08em;color:var(--text-dim);text-align:center;line-height:1.3"></div>'+
-    '<div id="socBellTTG" style="font-size:13px;font-weight:600;color:var(--text-dim)"></div>';
+    '<div id="socBellTTG" style="font-size:13px;font-weight:600;color:var(--text-dim)"></div>'+
+    '<div id="socBanks" class="soc-banks"></div>';   // bank selector: fits in the gauge's spare height
   var gEl=document.getElementById('socBellG0'),vEl=document.getElementById('socBellV'),stEl=document.getElementById('socBellSt'),tEl=document.getElementById('socBellTTG');
   function draw(soc){gEl.innerHTML=svg(soc);}
   function text(){
@@ -3115,6 +3157,7 @@ async function liveTick() {
       if(value!==null && value!==undefined) mqttHandle(base+path, value);
     });
     skCheckPresent(json.data);
+    if (json.banks) socBanksSet(json.banks);
     if (json.draw) { var dj=JSON.stringify(json.draw); if (dj!==_socDrawJ) { _socDrawJ=dj; _socDraw=json.draw; if(_vrmSocReady)_vrmSocChart.setOption({}); } }
   } catch(e) {
     _mqttConnected = false;
